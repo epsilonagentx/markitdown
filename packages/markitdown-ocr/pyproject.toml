@@ -34,7 +34,9 @@ dependencies = [
   "python-pptx",
   "pandas",
   "openpyxl",
-  "Pillow>=12.1.1",
+  # Pillow 13 fixes many advisories but needs Python >=3.11; 3.10 stays on the newest 12.x.
+  "Pillow>=13.0.0; python_version >= '3.11'",
+  "Pillow>=12.3.0; python_version < '3.11'",
   "defusedxml",
 ]
 
