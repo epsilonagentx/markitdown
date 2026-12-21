@@ -7,8 +7,12 @@ name: docker
 #   pull_request       build + check both architectures, nothing is pushed
 #   workflow_dispatch  build, push by digest, check the pushed image, then tag:
 #                      ghcr.io/<owner>/markitdown-mcp:audio-off and :sha-<short>
+#   push of a vN.N.N   same as workflow_dispatch, plus the version tags. For
+#   tag                v0.5.0: :0.5.0-audio-off and :0.5-audio-off. Pre-release
+#                      tags such as v0.5.0-rc1 do not match and publish nothing.
 #
-# Nothing is tagged unless both architectures pass the checks.
+# There is no "latest" tag. Nothing is tagged unless both architectures pass
+# the checks, and every tag must identify the audio-off image.
 
 on:
   pull_request:
@@ -17,6 +21,8 @@ on:
       - packages/markitdown-mcp/**
       - .github/scripts/verify-mcp-audio-off.sh
       - .github/workflows/docker.yml
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
 permissions:
@@ -166,6 +172,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # No "latest" tag, so this image is never mistaken for the default build.
+      # The semver tags only exist when the run was started by a version tag.
+      # For a pre-release version the action ignores the pattern and drops the
+      # -audio-off suffix, which is why the manifest step checks every tag.
       - name: Image tags
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -173,6 +182,8 @@ jobs:
           images: ${{ env.REGISTRY_IMAGE }}
           flavor: latest=false
           tags: |
+            type=semver,pattern={{version}}-audio-off
+            type=semver,pattern={{major}}.{{minor}}-audio-off
             type=raw,value=audio-off
             type=sha
 
@@ -181,6 +192,13 @@ jobs:
         run: |
           tag_args=()
           while IFS= read -r tag; do
+            case "${tag##*:}" in
+              audio-off | *-audio-off | sha-*) ;;
+              *)
+                echo "::error::refusing to publish ${tag}: it does not identify the audio-off image"
+                exit 1
+                ;;
+            esac
             tag_args+=(-t "$tag")
           done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
 
