@@ -37,6 +37,9 @@ env:
   DOCKERFILE: Dockerfile.mcp-audio-off
   # The Dockerfile copies this directory to /app and pip installs it.
   CONTEXT: packages/markitdown-mcp
+  # Shown on the GHCR package page. GitHub reads it from the annotations of the
+  # multi-arch index (set in the merge job), not from the per-architecture labels.
+  IMAGE_DESCRIPTION: MarkItDown MCP server without audio transcription support (no ffmpeg). Converts files and office documents to Markdown.
 
 jobs:
   build:
@@ -99,6 +102,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY_IMAGE }}
+          labels: |
+            org.opencontainers.image.description=${{ env.IMAGE_DESCRIPTION }}
 
       - name: Build and push by digest
         if: github.event_name != 'pull_request'
@@ -175,9 +180,13 @@ jobs:
       # The semver tags only exist when the run was started by a version tag.
       # For a pre-release version the action ignores the pattern and drops the
       # -audio-off suffix, which is why the manifest step checks every tag.
+      # Annotations go on the index (the multi-arch tag itself) so that GitHub
+      # shows the description, title and source link on the package page.
       - name: Image tags
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index
         with:
           images: ${{ env.REGISTRY_IMAGE }}
           flavor: latest=false
@@ -186,10 +195,21 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}-audio-off
             type=raw,value=audio-off
             type=sha
+          annotations: |
+            org.opencontainers.image.description=${{ env.IMAGE_DESCRIPTION }}
 
       - name: Create multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
         run: |
+          annotation_args=()
+          while IFS= read -r annotation; do
+            annotation_args+=(--annotation "$annotation")
+          done < <(jq -r '.annotations[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          if ! printf '%s\n' "${annotation_args[@]}" | grep -q '^index:org.opencontainers.image.description='; then
+            echo "::error::the index description annotation is missing"
+            exit 1
+          fi
+
           tag_args=()
           while IFS= read -r tag; do
             case "${tag##*:}" in
@@ -207,10 +227,13 @@ jobs:
             sources+=("${REGISTRY_IMAGE}@sha256:${digest}")
           done
 
-          docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+          docker buildx imagetools create "${annotation_args[@]}" "${tag_args[@]}" "${sources[@]}"
 
       - name: Inspect
         run: |
           docker buildx imagetools inspect "${REGISTRY_IMAGE}:audio-off" | tee inspect.txt
           grep -q 'Platform: *linux/amd64' inspect.txt
           grep -q 'Platform: *linux/arm64' inspect.txt
+          # The package page description comes from the index annotations.
+          docker buildx imagetools inspect "${REGISTRY_IMAGE}:audio-off" --raw \
+            | jq -e '.annotations["org.opencontainers.image.description"] | length > 0'
