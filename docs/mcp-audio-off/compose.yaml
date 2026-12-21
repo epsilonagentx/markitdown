@@ -1,0 +1,201 @@
+# =============================================================================
+# markitdown-mcp: run the PUBLISHED audio-off image from GHCR
+# =============================================================================
+# Runs ghcr.io/epsilonagentx/markitdown-mcp (no audio transcription, no ffmpeg)
+# with a hardened runtime. Nothing is built here. Read README.md in this folder
+# first, in particular "Security": the server has NO authentication.
+#
+# QUICK START (from this folder)
+#   mkdir data                  # put the files to convert in here
+#   docker compose config       # validate, no pull
+#   docker compose pull
+#   docker compose up -d
+#   docker compose ps           # wait for "healthy"
+#   docker compose down         # stop and remove
+#
+# CONNECTING A CLIENT (for example the MCP Inspector)
+#   Streamable HTTP : http://127.0.0.1:3001/mcp
+#   SSE (deprecated): http://127.0.0.1:3001/sse
+#   Tool            : convert_to_markdown(uri)
+#   Local files     : file:///workdir/<name>   (the bind mount below)
+#
+# SETTINGS  (shell environment, or a .env file next to this file; copy
+#            .env.example to .env, which lists and explains every setting)
+#   MARKITDOWN_IMAGE     image to run     default: the 0.5.1-audio-off tag below
+#     After changing it, run `docker compose pull`: a tag that is already
+#     present locally is not refreshed by `up`.
+#   MARKITDOWN_WEB       on | off         default: off
+#     off: http:// and https:// URIs cannot be fetched. The server fetches them
+#          with `requests`, which honours the standard proxy variables, and the
+#          entrypoint below points those at a dead loopback address. `file:`
+#          and `data:` URIs are unaffected. This guards markitdown's fetch path.
+#          It is NOT a network boundary: code in the container could still open
+#          its own sockets.
+#     on : no guard.
+#     Any other value makes the container exit with status 64 at startup, so a
+#     typo such as `true` cannot silently leave the guard in the wrong state.
+#   MARKITDOWN_MCP_PORT  host port                       default: 3001
+#   MARKITDOWN_BIND_IP   host address the port listens on   default: 127.0.0.1
+#     127.0.0.1 means only this machine can connect. Any other address, such as
+#     0.0.0.0 (every interface) or a LAN address, lets other machines reach a
+#     server that has NO authentication. Read README.md, "Security", first.
+#   MARKITDOWN_DATA     host directory mounted READ-ONLY at /workdir
+#                        default: ./data
+#     A relative path is resolved from the folder that holds this file, not
+#     from your shell's current folder. An absolute path is the safer choice.
+#
+#   Limits and operation (default in brackets; see .env.example for each):
+#     MARKITDOWN_MEM_LIMIT [2g]            MARKITDOWN_CPUS [2.0]
+#     MARKITDOWN_PIDS_LIMIT [256]          MARKITDOWN_TMP_SIZE [256m]
+#     MARKITDOWN_RESTART [no]              MARKITDOWN_STOP_GRACE_PERIOD [15s]
+#     MARKITDOWN_LOG_MAX_SIZE [10m]        MARKITDOWN_LOG_MAX_FILE [3]
+#
+#   Not configurable on purpose: the user, the read-only root filesystem, the
+#   dropped capabilities and no-new-privileges. They are the hardening, and a
+#   .env file should not be able to switch it off.
+#
+# IMAGE TAGS
+#   0.5.1-audio-off   one exact release (used below; recommended)
+#   0.5-audio-off     moves to the newest 0.5.x release
+#   audio-off         moves to the newest release
+#   There is no `latest` tag. Both linux/amd64 and linux/arm64 are published in
+#   one multi-arch tag and Docker picks the right one, so there is deliberately
+#   no `platform:` here. This includes the Raspberry Pi 5.
+#   Even an exact tag could be moved by whoever publishes it. To know which
+#   bytes you run, compare digests:
+#     registry now : docker buildx imagetools inspect <image> --format '{{.Manifest.Digest}}'
+#     pulled copy  : docker image inspect <image> --format '{{json .RepoDigests}}'
+#
+# SECURITY NOTES
+#   The server has no authentication and no Host or Origin checks. It prints a
+#   "bound to a non-localhost interface" warning at startup; that is expected,
+#   because inside a container it must listen on 0.0.0.0 for the published port
+#   to work. Exposure is limited on the HOST side instead: by default the port
+#   is published on 127.0.0.1 only. Do not set MARKITDOWN_BIND_IP to 0.0.0.0 or
+#   to a LAN address unless something else in front of the port provides the
+#   authentication this server lacks.
+# =============================================================================
+
+name: markitdown-mcp
+
+services:
+  markitdown-mcp:
+    # --- Image ----------------------------------------------------------------
+    image: ${MARKITDOWN_IMAGE:-ghcr.io/epsilonagentx/markitdown-mcp:0.5.1-audio-off}
+    # No `build:` section on purpose, so this file can never fall back to
+    # building something else under the same name.
+    pull_policy: missing
+
+    # --- Process --------------------------------------------------------------
+    # Replaces the image ENTRYPOINT (`markitdown-mcp`) with a small wrapper that
+    # applies the MARKITDOWN_WEB setting, then `exec`s the real server. `command`
+    # below supplies the server's arguments (they arrive as "$@"; the trailing
+    # `markitdown-mcp` list item is just $0). Port 9 on loopback has no
+    # listener, so a proxied fetch is refused immediately. Both spellings of
+    # the variables are set because tools differ on which one wins. `$$` is
+    # Compose's escape for a literal `$`.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        case "$${MARKITDOWN_WEB}" in
+          on) ;;
+          off)
+            export HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+            export http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9
+            ;;
+          *)
+            echo "MARKITDOWN_WEB must be on or off, got: $${MARKITDOWN_WEB}" >&2
+            exit 64
+            ;;
+        esac
+        exec markitdown-mcp "$$@"
+      - markitdown-mcp
+    # --host 0.0.0.0 is required for the published port to be reachable.
+    command: ["--http", "--host", "0.0.0.0", "--port", "3001"]
+    environment:
+      # Unbuffered output so `docker compose logs -f` is live.
+      PYTHONUNBUFFERED: "1"
+      MARKITDOWN_WEB: "${MARKITDOWN_WEB:-off}"
+    # nobody:nogroup, the image default, pinned here so the stack fails loudly
+    # if a future image ever drifts to root.
+    user: "65534:65534"
+    # Reap the exiftool child processes the converters spawn, and forward
+    # SIGTERM so `down` is quick and clean.
+    init: true
+    stop_grace_period: ${MARKITDOWN_STOP_GRACE_PERIOD:-15s}
+    # The default, "no", keeps crashes visible instead of hiding them behind
+    # restarts. For a long-running deployment set MARKITDOWN_RESTART to
+    # `unless-stopped` and watch the healthcheck.
+    restart: "${MARKITDOWN_RESTART:-no}"
+
+    # --- Network --------------------------------------------------------------
+    # Published on the loopback interface of the host unless MARKITDOWN_BIND_IP
+    # says otherwise. Keep the default: see "Security" in README.md for how to
+    # reach the server from another machine.
+    ports:
+      - target: 3001
+        published: "${MARKITDOWN_MCP_PORT:-3001}"
+        host_ip: ${MARKITDOWN_BIND_IP:-127.0.0.1}
+        protocol: tcp
+
+    # --- Files ----------------------------------------------------------------
+    volumes:
+      # Read-only so the server cannot modify the host files it converts.
+      # create_host_path: false makes Compose fail if the source is missing,
+      # instead of silently creating an empty root-owned directory.
+      - type: bind
+        source: ${MARKITDOWN_DATA:-./data}
+        target: /workdir
+        read_only: true
+        bind:
+          create_host_path: false
+    # The root filesystem is read-only; the only writable location is a small
+    # in-memory /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:size=${MARKITDOWN_TMP_SIZE:-256m},mode=1777,nosuid,nodev
+
+    # --- Hardening ------------------------------------------------------------
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # --- Resource limits ------------------------------------------------------
+    # Protects the host from a runaway conversion (large PDFs, big images).
+    mem_limit: ${MARKITDOWN_MEM_LIMIT:-2g}
+    # Deliberately the same variable as mem_limit, so the two always stay equal
+    # (equal means the container cannot use swap).
+    memswap_limit: ${MARKITDOWN_MEM_LIMIT:-2g}
+    cpus: ${MARKITDOWN_CPUS:-2.0}
+    pids_limit: ${MARKITDOWN_PIDS_LIMIT:-256}
+
+    # --- Health ---------------------------------------------------------------
+    # The slim image has no curl or wget, so probe with the image's own Python.
+    # This is a TCP connect to the listener: it proves the server is up and
+    # accepting connections, not that a tool call succeeds. Use an MCP client
+    # for that. (A raw socket, so the proxy variables do not apply.)
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 3001), 3).close()"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s     # importing markitdown[all] takes a few seconds
+      start_interval: 3s    # probe faster during start_period
+
+    # --- Logging --------------------------------------------------------------
+    logging:
+      driver: json-file
+      options:
+        max-size: "${MARKITDOWN_LOG_MAX_SIZE:-10m}"
+        max-file: "${MARKITDOWN_LOG_MAX_FILE:-3}"
+
+# =============================================================================
+# TROUBLESHOOTING: see README.md in this folder (missing data folder, a bad
+# MARKITDOWN_WEB value, unsupported file types, a busy port).
+# =============================================================================
