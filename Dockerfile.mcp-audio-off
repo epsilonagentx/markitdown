@@ -1,0 +1,36 @@
+# MCP server image without audio transcription support (no ffmpeg).
+#
+# Build from the markitdown-mcp package directory, which must be the build
+# context (it contains the pyproject.toml that is installed below):
+#
+#   docker build -f Dockerfile.mcp-audio-off packages/markitdown-mcp
+#
+# The default packages/markitdown-mcp/Dockerfile is the variant that includes
+# ffmpeg.
+FROM python:3.13-slim-trixie
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV EXIFTOOL_PATH=/usr/bin/exiftool
+ENV FFMPEG_PATH=/usr/bin/ffmpeg
+ENV MARKITDOWN_ENABLE_PLUGINS=True
+ENV ORT_DISABLE_TELEMETRY=1
+
+# Runtime dependency. exiftool is needed for image and audio metadata. ffmpeg
+# is only used by audio transcription (pydub), so it is not installed.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libimage-exiftool-perl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY . /app
+
+# markitdown-mcp pulls in markitdown[all], which includes the audio
+# transcription packages. They need ffmpeg to be useful, so drop them.
+RUN pip install --no-cache-dir /app \
+    && pip uninstall -y pydub SpeechRecognition
+
+WORKDIR /workdir
+
+USER nobody:nogroup
+
+ENTRYPOINT ["markitdown-mcp"]
