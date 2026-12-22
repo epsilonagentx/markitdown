@@ -1,0 +1,226 @@
+name: docker-scanner
+
+# Builds the malware scanner image (docker/clamav-scanner) that
+# docs/mcp-audio-off/compose.yaml runs next to the markitdown-mcp server, for
+# linux/amd64 and linux/arm64, each architecture on a NATIVE runner. Same steps as
+# docker.yml:
+#
+#   pull_request       test + build + check both architectures, nothing is pushed
+#   workflow_dispatch  test, build, push by digest, check the pushed image, then
+#                      tag: ghcr.io/<owner>/markitdown-mcp-scanner:sha-<short>
+#   push of a vN.N.N   same as workflow_dispatch, plus the version tags. For
+#   tag                v0.6.0: :0.6.0 and :0.6.
+#
+# There is no "latest" tag. Nothing is tagged unless both architectures pass.
+
+on:
+  pull_request:
+    paths:
+      - docker/clamav-scanner/**
+      - .github/scripts/verify-clamav-scanner.sh
+      - .github/workflows/docker-scanner.yml
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-scanner-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_NAME: markitdown-mcp-scanner
+  CONTEXT: docker/clamav-scanner
+  # Shown on the GHCR package page (from the annotations of the multi-arch index).
+  IMAGE_DESCRIPTION: ClamAV scanner for the MarkItDown MCP server. Starts one scan process per input and contains no signatures.
+
+jobs:
+  build:
+    name: build and check (${{ matrix.platform.arch }})
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { arch: amd64, platform: linux/amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm }
+    env:
+      ARCH: ${{ matrix.platform.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the listener
+        working-directory: ${{ env.CONTEXT }}
+        run: python3 -m unittest --verbose
+
+      # GHCR image names must be lowercase.
+      - name: Set image name
+        run: echo "REGISTRY_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # --- Pull request: keep the image on the runner, check it, push nothing.
+      - name: Build (pull request)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.CONTEXT }}
+          platforms: ${{ matrix.platform.platform }}
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:check
+          cache-from: type=gha,scope=${{ env.IMAGE_NAME }}-${{ matrix.platform.arch }}
+          cache-to: type=gha,mode=max,scope=${{ env.IMAGE_NAME }}-${{ matrix.platform.arch }}
+
+      - name: Check image (pull request)
+        if: github.event_name == 'pull_request'
+        run: .github/scripts/verify-clamav-scanner.sh "${IMAGE_NAME}:check" "$ARCH"
+
+      # --- Publish: push this architecture's image by digest only (no tag), then
+      # pull it back from the registry and check exactly what was pushed.
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image labels
+        if: github.event_name != 'pull_request'
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY_IMAGE }}
+          labels: |
+            org.opencontainers.image.description=${{ env.IMAGE_DESCRIPTION }}
+
+      - name: Build and push by digest
+        if: github.event_name != 'pull_request'
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.CONTEXT }}
+          platforms: ${{ matrix.platform.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ env.IMAGE_NAME }}-${{ matrix.platform.arch }}
+          cache-to: type=gha,mode=max,scope=${{ env.IMAGE_NAME }}-${{ matrix.platform.arch }}
+          outputs: type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Check pushed image
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker pull "${REGISTRY_IMAGE}@${DIGEST}"
+          .github/scripts/verify-clamav-scanner.sh "${REGISTRY_IMAGE}@${DIGEST}" "$ARCH"
+
+      # Only reached when the checks passed, so the merge job never sees a
+      # digest that failed them.
+      - name: Export digest
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Combines the per-architecture images into one multi-arch tag.
+  merge:
+    name: publish multi-arch tag
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set image name
+        run: echo "REGISTRY_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "$GITHUB_ENV"
+
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The version tags only exist when the run was started by a version tag.
+      # Annotations go on the index (the multi-arch tag itself) so that GitHub
+      # shows the description, title and source link on the package page.
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index
+        with:
+          images: ${{ env.REGISTRY_IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+          annotations: |
+            org.opencontainers.image.description=${{ env.IMAGE_DESCRIPTION }}
+
+      - name: Create multi-arch manifest
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          annotation_args=()
+          while IFS= read -r annotation; do
+            annotation_args+=(--annotation "$annotation")
+          done < <(jq -r '.annotations[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          if ! printf '%s\n' "${annotation_args[@]}" | grep -q '^index:org.opencontainers.image.description='; then
+            echo "::error::the index description annotation is missing"
+            exit 1
+          fi
+
+          tag_args=()
+          while IFS= read -r tag; do
+            tag_args+=(-t "$tag")
+          done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+
+          sources=()
+          for digest in *; do
+            sources+=("${REGISTRY_IMAGE}@sha256:${digest}")
+          done
+
+          docker buildx imagetools create "${annotation_args[@]}" "${tag_args[@]}" "${sources[@]}"
+
+      - name: Inspect
+        run: |
+          tag=$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          docker buildx imagetools inspect "$tag" | tee inspect.txt
+          grep -q 'Platform: *linux/amd64' inspect.txt
+          grep -q 'Platform: *linux/arm64' inspect.txt
+          # The package page description comes from the index annotations.
+          docker buildx imagetools inspect "$tag" --raw \
+            | jq -e '.annotations["org.opencontainers.image.description"] | length > 0'

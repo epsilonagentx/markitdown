@@ -2,28 +2,57 @@ import contextlib
 import logging
 import os
 import sys
+import threading
 from collections.abc import AsyncIterator
+from functools import partial
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.applications import Starlette
 from markitdown import MarkItDown, FileConversionException, UnsupportedFormatException
+import anyio.to_thread
 import requests
 import uvicorn
+
+from ._scan import (
+    ScanError,
+    ScanningMarkItDown,
+    ScanSettings,
+    ScanSettingsError,
+    load_scan_settings,
+)
 
 logger = logging.getLogger(__name__)
 
 # Initialize the MCP server for MarkItDown
 mcp = MCPServer("markitdown")
 
+# Conversions that scan run in worker threads. One at a time, as without a scan.
+_scan_lock = threading.Lock()
+
 
 @mcp.tool()
 async def convert_to_markdown(uri: str) -> str:
     """Convert a resource described by an http:, https:, file: or data: URI to markdown"""
-    converter = MarkItDown(enable_plugins=check_plugins_enabled())
+    settings = load_scan_settings()
+    if settings is None:
+        return convert_uri(MarkItDown(enable_plugins=check_plugins_enabled()), uri)
+    # A scan takes seconds, so keep it off the event loop.
+    return await anyio.to_thread.run_sync(partial(scan_and_convert_uri, uri, settings))
+
+
+def scan_and_convert_uri(uri: str, settings: ScanSettings) -> str:
+    with _scan_lock:
+        converter = ScanningMarkItDown(settings, enable_plugins=check_plugins_enabled())
+        return convert_uri(converter, uri)
+
+
+def convert_uri(converter: MarkItDown, uri: str) -> str:
     try:
         return converter.convert_uri(uri).markdown
 
     # SDK 2.x only exposes ToolError messages.
+    except ScanError as exc:
+        raise ToolError(str(exc)) from exc
     except UnsupportedFormatException as exc:
         raise ToolError(str(exc)) from exc
     except requests.exceptions.HTTPError as exc:
@@ -110,6 +139,12 @@ def main():
             "Host and port arguments are only valid when using streamable HTTP or SSE transport (see: --http)."
         )
         sys.exit(1)
+
+    try:
+        load_scan_settings()
+    except ScanSettingsError as exc:
+        print(f"markitdown-mcp: {exc}", file=sys.stderr)
+        sys.exit(64)
 
     if use_http:
         host = args.host if args.host else "127.0.0.1"
