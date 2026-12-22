@@ -266,6 +266,8 @@ def test_invalid_settings_stop_the_server(environ, monkeypatch):
     with pytest.raises(ScanSettingsError):
         _scan.load_scan_settings(environ)
 
+    if sys.platform == "win32" and "" in environ.values():
+        return  # Windows removes a variable that is set to an empty value.
     for name, value in environ.items():
         monkeypatch.setenv(name, value)
     process = subprocess.run(
