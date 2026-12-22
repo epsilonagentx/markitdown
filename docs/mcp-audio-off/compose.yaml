@@ -5,11 +5,19 @@
 # with a hardened runtime. Nothing is built here. Read README.md in this folder
 # first, in particular "Security": the server has NO authentication.
 #
+# Every input is scanned for malware BEFORE it is converted. Three services:
+#   markitdown-mcp  the server; sends the input to `scanner` and converts it only
+#                   if the answer is "clean"
+#   scanner         runs one ClamAV process per scan; no internet access
+#   signatures      downloads the ClamAV signatures; never sees an input
+#
 # QUICK START (from this folder)
 #   mkdir data                  # put the files to convert in here
 #   docker compose config       # validate, no pull
 #   docker compose pull
 #   docker compose up -d
+#                               # the first start downloads about 110 MB of
+#                               # signatures and returns when that is done
 #   docker compose ps           # wait for "healthy"
 #   docker compose down         # stop and remove
 #
@@ -21,7 +29,7 @@
 #
 # SETTINGS  (shell environment, or a .env file next to this file; copy
 #            .env.example to .env, which lists and explains every setting)
-#   MARKITDOWN_IMAGE     image to run     default: the 0.5.1-audio-off tag below
+#   MARKITDOWN_IMAGE     image to run     default: the 0.6.0-audio-off tag below
 #     After changing it, run `docker compose pull`: a tag that is already
 #     present locally is not refreshed by `up`.
 #   MARKITDOWN_WEB       on | off         default: off
@@ -44,6 +52,17 @@
 #     A relative path is resolved from the folder that holds this file, not
 #     from your shell's current folder. An absolute path is the safer choice.
 #
+#   MARKITDOWN_SCAN     required | off     default: required
+#     required: an input that is not found clean is not converted. That includes
+#               every case where the scan itself fails.
+#     off     : inputs are converted unscanned.
+#     Any other value makes the container exit with status 64 at startup.
+#   Scan rules (default in brackets; see .env.example for each):
+#     MARKITDOWN_SCAN_BLOCK_MACROS [on]    MARKITDOWN_SCAN_BLOCK_ENCRYPTED [on]
+#     MARKITDOWN_SCAN_MAX_BYTES [67108864] MARKITDOWN_SCAN_TIMEOUT [120]
+#     MARKITDOWN_SCAN_MAX_SIGNATURE_AGE_DAYS [7]
+#     MARKITDOWN_SCANNER_IMAGE             MARKITDOWN_SCANNER_MEM_LIMIT [3g]
+#
 #   Limits and operation (default in brackets; see .env.example for each):
 #     MARKITDOWN_MEM_LIMIT [2g]            MARKITDOWN_CPUS [2.0]
 #     MARKITDOWN_PIDS_LIMIT [256]          MARKITDOWN_TMP_SIZE [256m]
@@ -55,8 +74,8 @@
 #   .env file should not be able to switch it off.
 #
 # IMAGE TAGS
-#   0.5.1-audio-off   one exact release (used below; recommended)
-#   0.5-audio-off     moves to the newest 0.5.x release
+#   0.6.0-audio-off   one exact release (used below; recommended)
+#   0.6-audio-off     moves to the newest 0.6.x release
 #   audio-off         moves to the newest release
 #   There is no `latest` tag. Both linux/amd64 and linux/arm64 are published in
 #   one multi-arch tag and Docker picks the right one, so there is deliberately
@@ -78,10 +97,32 @@
 
 name: markitdown-mcp
 
+# Shared by the two scan services: the same image and the same hardening as the
+# server below.
+x-scan-service: &scan-service
+  image: ${MARKITDOWN_SCANNER_IMAGE:-ghcr.io/epsilonagentx/markitdown-mcp-scanner:0.6.0}
+  pull_policy: missing
+  # The clamav user of the image, which owns the signature volume.
+  user: "1000:1000"
+  init: true
+  restart: "${MARKITDOWN_RESTART:-no}"
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  cpus: 2.0
+  pids_limit: 64
+  logging:
+    driver: json-file
+    options:
+      max-size: "${MARKITDOWN_LOG_MAX_SIZE:-10m}"
+      max-file: "${MARKITDOWN_LOG_MAX_FILE:-3}"
+
 services:
   markitdown-mcp:
     # --- Image ----------------------------------------------------------------
-    image: ${MARKITDOWN_IMAGE:-ghcr.io/epsilonagentx/markitdown-mcp:0.5.1-audio-off}
+    image: ${MARKITDOWN_IMAGE:-ghcr.io/epsilonagentx/markitdown-mcp:0.6.0-audio-off}
     # No `build:` section on purpose, so this file can never fall back to
     # building something else under the same name.
     pull_policy: missing
@@ -109,6 +150,15 @@ services:
             exit 64
             ;;
         esac
+        # An image without scan support would ignore MARKITDOWN_SCAN and convert
+        # everything unscanned, so do not start it. The server itself rejects
+        # values other than required and off.
+        if [ "$${MARKITDOWN_SCAN}" != off ] && ! python -c "import sys
+        from importlib.util import find_spec
+        sys.exit(find_spec('markitdown_mcp._scan') is None)"; then
+          echo "This image cannot scan inputs. Use a newer one or set MARKITDOWN_SCAN=off" >&2
+          exit 64
+        fi
         exec markitdown-mcp "$$@"
       - markitdown-mcp
     # --host 0.0.0.0 is required for the published port to be reachable.
@@ -117,6 +167,15 @@ services:
       # Unbuffered output so `docker compose logs -f` is live.
       PYTHONUNBUFFERED: "1"
       MARKITDOWN_WEB: "${MARKITDOWN_WEB:-off}"
+      MARKITDOWN_SCAN: "${MARKITDOWN_SCAN:-required}"
+      MARKITDOWN_CLAMD_HOST: scanner
+      MARKITDOWN_SCAN_TIMEOUT: "${MARKITDOWN_SCAN_TIMEOUT:-120}"
+      MARKITDOWN_SCAN_MAX_BYTES: "${MARKITDOWN_SCAN_MAX_BYTES:-67108864}"
+    # Wait for the first signature download. Later, a scanner that goes away does
+    # not stop the server: it rejects inputs until the scanner is back.
+    depends_on:
+      scanner:
+        condition: service_healthy
     # nobody:nogroup, the image default, pinned here so the stack fails loudly
     # if a future image ever drifts to root.
     user: "65534:65534"
@@ -138,6 +197,7 @@ services:
         published: "${MARKITDOWN_MCP_PORT:-3001}"
         host_ip: ${MARKITDOWN_BIND_IP:-127.0.0.1}
         protocol: tcp
+    networks: [default, scan]
 
     # --- Files ----------------------------------------------------------------
     volumes:
@@ -194,6 +254,75 @@ services:
       options:
         max-size: "${MARKITDOWN_LOG_MAX_SIZE:-10m}"
         max-file: "${MARKITDOWN_LOG_MAX_FILE:-3}"
+
+  # Receives the bytes of an input, runs one ClamAV process on them and answers.
+  # ClamAV needs about 1 GiB for its signatures. That memory is only in use while
+  # a scan runs; in between there is just a small listener. ClamAV parses hostile
+  # files, so this container gets no internet access, no published port and none
+  # of your files except the input being scanned.
+  scanner:
+    <<: *scan-service
+    # Fits the ClamAV signatures plus the in-memory /tmp below.
+    mem_limit: ${MARKITDOWN_SCANNER_MEM_LIMIT:-3g}
+    memswap_limit: ${MARKITDOWN_SCANNER_MEM_LIMIT:-3g}
+    environment:
+      SCANNER_BLOCK_MACROS: "${MARKITDOWN_SCAN_BLOCK_MACROS:-on}"
+      SCANNER_BLOCK_ENCRYPTED: "${MARKITDOWN_SCAN_BLOCK_ENCRYPTED:-on}"
+      SCANNER_MAX_BYTES: "${MARKITDOWN_SCAN_MAX_BYTES:-67108864}"
+      SCANNER_TIMEOUT: "${MARKITDOWN_SCAN_TIMEOUT:-120}"
+      SCANNER_MAX_SIGNATURE_AGE_DAYS: "${MARKITDOWN_SCAN_MAX_SIGNATURE_AGE_DAYS:-7}"
+    networks: [scan]
+    volumes:
+      - signatures:/var/lib/clamav:ro
+    # Holds the input and what ClamAV unpacks from it, until the scan ends.
+    tmpfs:
+      - /tmp:size=1g,mode=1777,nosuid,nodev,noexec
+    depends_on: [signatures]
+    # Healthy means: the listener answers and the signatures are there.
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - |
+          import socket
+          with socket.create_connection(("127.0.0.1", 3310), 3) as connection:
+              connection.sendall(b"zPING\0")
+              assert connection.recv(100) == b"PONG\0"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10m     # the first signature download on a slow line
+      start_interval: 3s
+
+  # Keeps the signatures up to date. The only part of the scan that needs the
+  # internet (database.clamav.net). It never receives an input.
+  signatures:
+    <<: *scan-service
+    command:
+      - freshclam
+      - --daemon
+      - --foreground
+      - --stdout
+      - --config-file=/opt/scanner/freshclam.conf
+    # freshclam loads new signatures once to test them before it installs them.
+    mem_limit: 2g
+    memswap_limit: 2g
+    networks: [updates]
+    volumes:
+      - signatures:/var/lib/clamav
+    tmpfs:
+      - /tmp:size=16m,mode=1777,nosuid,nodev,noexec
+
+networks:
+  default:
+  # No route to the outside: the server and the scanner only.
+  scan:
+    internal: true
+  updates:
+
+volumes:
+  signatures:
 
 # =============================================================================
 # TROUBLESHOOTING: see README.md in this folder (missing data folder, a bad
