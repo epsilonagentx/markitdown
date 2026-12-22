@@ -20,7 +20,7 @@ import scanner
 # Behaves as the content of the scanned file asks it to.
 FAKE_CLAMSCAN = """\
     #!/usr/bin/env python3
-    import json, os, sys, time
+    import json, os, signal, sys, time
     path = sys.argv[-1]
     log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs")
     def record(event):
@@ -45,7 +45,7 @@ FAKE_CLAMSCAN = """\
     elif content == b"silent":
         pass
     elif content == b"crash":
-        os.abort()
+        os.kill(os.getpid(), signal.SIGKILL)  # no core dump, unlike os.abort()
     else:
         print(path + ": OK")
 """
