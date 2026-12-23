@@ -32,7 +32,21 @@ _scan_lock = threading.Lock()
 
 @mcp.tool()
 async def convert_to_markdown(uri: str) -> str:
-    """Convert a resource described by an http:, https:, file: or data: URI to markdown"""
+    """Convert a resource described by an http:, https:, file: or data: URI to markdown.
+
+    Supported formats: PDF, Word (.docx), Excel (.xlsx, .xls), PowerPoint (.pptx),
+    Outlook (.msg), EPUB, HTML, RSS/Atom, CSV, JSON, Jupyter notebooks, plain text, and
+    ZIP archives of these. There is no built-in OCR: images return only metadata, and
+    scanned PDFs return little or no text. Audio transcription is optional: audio files
+    return only metadata unless the server was built with transcription support.
+
+    If malware scanning is enabled on the server, the resource is scanned before it
+    is converted, and anything the scan does not find clean is rejected with an error.
+    Do not retry an input the scan rejected or try to get around the scan; tell the
+    user the reason given. If the scanner was unavailable, trying again later may help.
+
+    Very large inputs may be refused. With scanning enabled, the default limit is 64 MiB.
+    """
     settings = load_scan_settings()
     if settings is None:
         return convert_uri(MarkItDown(enable_plugins=check_plugins_enabled()), uri)
