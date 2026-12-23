@@ -32,7 +32,11 @@ _scan_lock = threading.Lock()
 
 @mcp.tool()
 async def convert_to_markdown(uri: str) -> str:
-    """Convert a resource described by an http:, https:, file: or data: URI to markdown"""
+    """Convert a resource described by an http:, https:, file: or data: URI to markdown.
+
+    If malware scanning is enabled on the server, the resource is scanned before it
+    is converted, and anything the scan does not find clean is rejected with an error.
+    """
     settings = load_scan_settings()
     if settings is None:
         return convert_uri(MarkItDown(enable_plugins=check_plugins_enabled()), uri)
