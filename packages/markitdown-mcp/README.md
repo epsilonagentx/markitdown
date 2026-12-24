@@ -135,6 +135,22 @@ The server does not support authentication, and runs with the privileges of the 
 
 Although MarkItDown enforces some resource limits, callers are responsible for configuring process or sandbox limits to protect against resource exhaustion.
 
+### Scanning inputs for malware
+
+The server can have every input checked by ClamAV before it is converted. This is off by default. Set `MARKITDOWN_SCAN=required` and point the server at a running `clamd`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MARKITDOWN_SCAN` | `off` | `required` converts an input only if the scan found it clean; any value other than `required` and `off` stops the server |
+| `MARKITDOWN_CLAMD_HOST` | `127.0.0.1` | host of the scanner |
+| `MARKITDOWN_CLAMD_PORT` | `3310` | TCP port of the scanner |
+| `MARKITDOWN_SCAN_TIMEOUT` | `120` | seconds one scan may take |
+| `MARKITDOWN_SCAN_MAX_BYTES` | `67108864` | largest input in bytes (64 MiB); a larger one is rejected. `StreamMaxLength` of `clamd` must be at least this large |
+
+If the scanner is unreachable, too slow or reports an error, the input is not converted. The connection is not encrypted, so keep the scanner on the same machine or on a private network. The configuration of `clamd` decides how macros, encrypted files and files beyond its scan limits are treated.
+
+A clean result means that ClamAV found nothing it knows. It is not a guarantee, and it does not cover text that tries to manipulate an AI model (prompt injection).
+
 ## Trademarks
 
 This project may contain trademarks or logos for projects, products, or services. Authorized use of Microsoft
