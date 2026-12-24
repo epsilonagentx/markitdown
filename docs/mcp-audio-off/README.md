@@ -144,6 +144,14 @@ ClamAV loads its signatures for every scan, so no memory stays occupied in
 between. On a PC a scan of a small file takes about 10 seconds and 1 GB of
 memory, and the idle scanner needs about 10 MB. Inputs are scanned one at a time.
 
+The caller sees the outcome: a rejected input is an error that gives the reason,
+and a clean one adds the note `Malware scan: no known malware found.` after the
+converted text. To see how long scans take on your machine:
+
+```bash
+docker compose logs markitdown-mcp | grep "Malware scan"
+```
+
 **A clean result is not a guarantee.** ClamAV finds known malware and some
 suspicious structures. It does not find new or targeted malware reliably, and it
 does not look for text that tries to manipulate an AI model (prompt injection):

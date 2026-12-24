@@ -78,6 +78,7 @@ def load_scan_settings(
 
 def scan(data: bytes, settings: ScanSettings) -> None:
     """Return if the scanner reports the data as clean, otherwise raise ScanError."""
+    started = time.monotonic()
     try:
         reply = _instream(data, settings)
     except OSError as exc:
@@ -85,6 +86,8 @@ def scan(data: bytes, settings: ScanSettings) -> None:
         raise ScanError(_UNAVAILABLE) from exc
 
     if reply == b"stream: OK\0":
+        seconds = time.monotonic() - started
+        logger.info("Malware scan clean: %d bytes in %.1f s", len(data), seconds)
         return
     infected = re.fullmatch(rb"stream: ([\x21-\x7e]{1,200}) FOUND\0", reply)
     if infected:
