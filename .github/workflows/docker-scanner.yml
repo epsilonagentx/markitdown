@@ -8,8 +8,8 @@ name: docker-scanner
 #   pull_request       test + build + check both architectures, nothing is pushed
 #   workflow_dispatch  test, build, push by digest, check the pushed image, then
 #                      tag: ghcr.io/<owner>/markitdown-mcp-scanner:sha-<short>
-#   push of a vN.N.N   same as workflow_dispatch, plus the version tags. For
-#   tag                v0.6.0: :0.6.0 and :0.6.
+#   push of a          same as workflow_dispatch, plus the version tag. For
+#   vN.N.N-rN tag      v0.1.10-r2: :0.1.10-r2. docker.yml explains the numbering.
 #
 # There is no "latest" tag. Nothing is tagged unless both architectures pass.
 
@@ -20,7 +20,7 @@ on:
       - .github/scripts/verify-clamav-scanner.sh
       - .github/workflows/docker-scanner.yml
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+-r[0-9]+"]
   workflow_dispatch:
 
 permissions:
@@ -173,7 +173,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The version tags only exist when the run was started by a version tag.
+      # The version tag only exists when the run was started by a release tag.
       # Annotations go on the index (the multi-arch tag itself) so that GitHub
       # shows the description, title and source link on the package page.
       - name: Image tags
@@ -185,8 +185,7 @@ jobs:
           images: ${{ env.REGISTRY_IMAGE }}
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=match,pattern=^v(\d+\.\d+\.\d+-r\d+)$,group=1
             type=sha
           annotations: |
             org.opencontainers.image.description=${{ env.IMAGE_DESCRIPTION }}

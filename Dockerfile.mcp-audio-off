@@ -22,11 +22,15 @@ RUN apt-get update \
         libimage-exiftool-perl \
     && rm -rf /var/lib/apt/lists/*
 
+# The upstream MarkItDown release to install from PyPI. Release tags start with
+# this version, so change it when moving to a new upstream release.
+ARG MARKITDOWN_VERSION=0.1.10
+
 COPY . /app
 
-# markitdown-mcp pulls in markitdown[all], which includes the audio
-# transcription packages. They need ffmpeg to be useful, so drop them.
-RUN pip install --no-cache-dir /app \
+# markitdown[all] includes the audio transcription packages. They need ffmpeg to
+# be useful, so drop them.
+RUN pip install --no-cache-dir /app "markitdown[all]==${MARKITDOWN_VERSION}" \
     && pip uninstall -y pydub SpeechRecognition
 
 WORKDIR /workdir
