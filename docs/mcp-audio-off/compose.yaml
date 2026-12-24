@@ -29,7 +29,7 @@
 #
 # SETTINGS  (shell environment, or a .env file next to this file; copy
 #            .env.example to .env, which lists and explains every setting)
-#   MARKITDOWN_IMAGE     image to run     default: the 0.6.1-audio-off tag below
+#   MARKITDOWN_IMAGE     image to run     default: the 0.1.10-r1-audio-off tag below
 #     After changing it, run `docker compose pull`: a tag that is already
 #     present locally is not refreshed by `up`.
 #   MARKITDOWN_WEB       on | off         default: off
@@ -74,9 +74,9 @@
 #   .env file should not be able to switch it off.
 #
 # IMAGE TAGS
-#   0.6.1-audio-off   one exact release (used below; recommended)
-#   0.6-audio-off     moves to the newest 0.6.x release
-#   audio-off         moves to the newest release
+#   0.1.10-r1-audio-off   one exact release (used below; recommended)
+#   audio-off             moves to the newest release
+#   0.1.10 is the MarkItDown release in the image, r1 the revision of this fork.
 #   There is no `latest` tag. Both linux/amd64 and linux/arm64 are published in
 #   one multi-arch tag and Docker picks the right one, so there is deliberately
 #   no `platform:` here. This includes the Raspberry Pi 5.
@@ -100,7 +100,7 @@ name: markitdown-mcp
 # Shared by the two scan services: the same image and the same hardening as the
 # server below.
 x-scan-service: &scan-service
-  image: ${MARKITDOWN_SCANNER_IMAGE:-ghcr.io/epsilonagentx/markitdown-mcp-scanner:0.6.1}
+  image: ${MARKITDOWN_SCANNER_IMAGE:-ghcr.io/epsilonagentx/markitdown-mcp-scanner:0.1.10-r1}
   pull_policy: missing
   # The clamav user of the image, which owns the signature volume.
   user: "1000:1000"
@@ -122,7 +122,7 @@ x-scan-service: &scan-service
 services:
   markitdown-mcp:
     # --- Image ----------------------------------------------------------------
-    image: ${MARKITDOWN_IMAGE:-ghcr.io/epsilonagentx/markitdown-mcp:0.6.1-audio-off}
+    image: ${MARKITDOWN_IMAGE:-ghcr.io/epsilonagentx/markitdown-mcp:0.1.10-r1-audio-off}
     # No `build:` section on purpose, so this file can never fall back to
     # building something else under the same name.
     pull_policy: missing

@@ -7,9 +7,13 @@ name: docker
 #   pull_request       build + check both architectures, nothing is pushed
 #   workflow_dispatch  build, push by digest, check the pushed image, then tag:
 #                      ghcr.io/<owner>/markitdown-mcp:audio-off and :sha-<short>
-#   push of a vN.N.N   same as workflow_dispatch, plus the version tags. For
-#   tag                v0.5.0: :0.5.0-audio-off and :0.5-audio-off. Pre-release
-#                      tags such as v0.5.0-rc1 do not match and publish nothing.
+#   push of a          same as workflow_dispatch, plus the version tag. For
+#   vN.N.N-rN tag      v0.1.10-r2: :0.1.10-r2-audio-off. Other tags, such as
+#                      upstream's v0.1.10, do not match and publish nothing.
+#
+# A release tag is the version of the upstream MarkItDown release in the image
+# (MARKITDOWN_VERSION in the Dockerfile) plus the revision of this fork. The
+# revision starts at r1 again for each upstream release.
 #
 # There is no "latest" tag. Nothing is tagged unless both architectures pass
 # the checks, and every tag must identify the audio-off image.
@@ -22,7 +26,7 @@ on:
       - .github/scripts/verify-mcp-audio-off.sh
       - .github/workflows/docker.yml
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+-r[0-9]+"]
   workflow_dispatch:
 
 permissions:
@@ -126,6 +130,19 @@ jobs:
           docker pull "${REGISTRY_IMAGE}@${DIGEST}"
           .github/scripts/verify-mcp-audio-off.sh "${REGISTRY_IMAGE}@${DIGEST}" "$ARCH"
 
+      # The release tag names the MarkItDown version in the image.
+      - name: Check MarkItDown version (release tag)
+        if: github.event_name != 'pull_request' && github.ref_type == 'tag'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          installed=$(docker run --rm --entrypoint python "${REGISTRY_IMAGE}@${DIGEST}" \
+            -c 'from importlib.metadata import version; print(version("markitdown"))')
+          if [[ "$GITHUB_REF_NAME" != "v${installed}-r"* ]]; then
+            echo "::error::the tag is ${GITHUB_REF_NAME}, but the image contains MarkItDown ${installed}"
+            exit 1
+          fi
+
       # Only reached when the checks passed, so the merge job never sees a
       # digest that failed them.
       - name: Export digest
@@ -177,9 +194,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # No "latest" tag, so this image is never mistaken for the default build.
-      # The semver tags only exist when the run was started by a version tag.
-      # For a pre-release version the action ignores the pattern and drops the
-      # -audio-off suffix, which is why the manifest step checks every tag.
+      # The version tag only exists when the run was started by a release tag.
+      # type=semver is not used: it reads -r1 as a pre-release and then drops the
+      # -audio-off suffix. The manifest step checks every tag for it.
       # Annotations go on the index (the multi-arch tag itself) so that GitHub
       # shows the description, title and source link on the package page.
       - name: Image tags
@@ -191,8 +208,7 @@ jobs:
           images: ${{ env.REGISTRY_IMAGE }}
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}-audio-off
-            type=semver,pattern={{major}}.{{minor}}-audio-off
+            type=match,pattern=^v(\d+\.\d+\.\d+-r\d+)$,group=1,suffix=-audio-off
             type=raw,value=audio-off
             type=sha
           annotations: |

@@ -38,7 +38,7 @@ without starting anything.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MARKITDOWN_IMAGE` | the `0.6.1-audio-off` tag | the image to run; run `docker compose pull` after changing it |
+| `MARKITDOWN_IMAGE` | the `0.1.10-r1-audio-off` tag | the image to run; run `docker compose pull` after changing it |
 | `MARKITDOWN_WEB` | `off` | `off` refuses `http(s)://` fetches, `on` allows them; any other value stops the container |
 | `MARKITDOWN_MCP_PORT` | `3001` | host port |
 | `MARKITDOWN_BIND_IP` | `127.0.0.1` | host address the port listens on; anything but `127.0.0.1` exposes an unauthenticated server, so read "Security" first |
@@ -49,7 +49,7 @@ without starting anything.
 | `MARKITDOWN_SCAN_MAX_BYTES` | `67108864` | largest input in bytes (64 MiB); a larger one is rejected; at most `134217728` (128 MiB) |
 | `MARKITDOWN_SCAN_TIMEOUT` | `120` | seconds one scan may take before the input is rejected |
 | `MARKITDOWN_SCAN_MAX_SIGNATURE_AGE_DAYS` | `7` | reject every input when the signatures are older than this |
-| `MARKITDOWN_SCANNER_IMAGE` | the `0.6.1` tag | the scanner image |
+| `MARKITDOWN_SCANNER_IMAGE` | the `0.1.10-r1` tag | the scanner image |
 | `MARKITDOWN_SCANNER_MEM_LIMIT` | `3g` | memory limit of the scanner container |
 | `MARKITDOWN_MEM_LIMIT` | `2g` | memory limit, also used as the memory-plus-swap limit |
 | `MARKITDOWN_CPUS` | `2.0` | CPUs the container may use |
@@ -71,14 +71,22 @@ value in `.env` makes the server reachable by other machines.
 
 | Tag | Meaning |
 |---|---|
-| `0.6.1-audio-off` | one exact release (used in `compose.yaml`; recommended) |
-| `0.6-audio-off` | moves to the newest `0.6.x` release |
+| `0.1.10-r1-audio-off` | one exact release (used in `compose.yaml`; recommended) |
 | `audio-off` | moves to the newest release |
 | `sha-<short>` | the build of one commit |
 
+A version has two parts. `0.1.10` is the MarkItDown release from Microsoft that
+the image contains, and `r1` is the revision of this fork: its first release on
+top of that version. The next release on the same version is `0.1.10-r2`, and a
+move to MarkItDown 0.1.11 starts again at `0.1.11-r1`.
+
+Releases `0.5.0` to `0.6.1` come from an earlier numbering that did not follow
+MarkItDown. They are all older than `0.1.10-r1`, although their numbers are
+higher.
+
 The scanner image, `ghcr.io/epsilonagentx/markitdown-mcp-scanner`, is released
-together with the server under the same version: `0.6.1`, `0.6` and
-`sha-<short>`. Move both to the same release.
+together with the server under the same version: `0.1.10-r1` and `sha-<short>`.
+Move both to the same release.
 
 There is no `latest` tag. Each tag is a multi-architecture index with
 `linux/amd64` and `linux/arm64`, and Docker pulls the one that matches the
@@ -91,8 +99,8 @@ the machine is not refreshed by `up`.
 To check which bytes you have, compare the registry digest with the pulled one:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/epsilonagentx/markitdown-mcp:0.6.1-audio-off --format '{{.Manifest.Digest}}'
-docker image inspect ghcr.io/epsilonagentx/markitdown-mcp:0.6.1-audio-off --format '{{json .RepoDigests}}'
+docker buildx imagetools inspect ghcr.io/epsilonagentx/markitdown-mcp:0.1.10-r1-audio-off --format '{{.Manifest.Digest}}'
+docker image inspect ghcr.io/epsilonagentx/markitdown-mcp:0.1.10-r1-audio-off --format '{{json .RepoDigests}}'
 ```
 
 ## Security
@@ -207,8 +215,8 @@ From a checkout of this repository, the script the CI uses to check every
 published image can be run against the one you pulled (`amd64` or `arm64`):
 
 ```bash
-.github/scripts/verify-mcp-audio-off.sh ghcr.io/epsilonagentx/markitdown-mcp:0.6.1-audio-off amd64
-.github/scripts/verify-clamav-scanner.sh ghcr.io/epsilonagentx/markitdown-mcp-scanner:0.6.1 amd64
+.github/scripts/verify-mcp-audio-off.sh ghcr.io/epsilonagentx/markitdown-mcp:0.1.10-r1-audio-off amd64
+.github/scripts/verify-clamav-scanner.sh ghcr.io/epsilonagentx/markitdown-mcp-scanner:0.1.10-r1 amd64
 ```
 
 ## Troubleshooting
@@ -251,8 +259,8 @@ The server only starts once the signatures are there. Check the download with
 `docker compose logs signatures`, then run `docker compose up -d` again.
 
 **The container exits at once with status 64 and `This image cannot scan inputs`**
-`MARKITDOWN_IMAGE` names a release older than 0.6.0. It would ignore the scan
-setting, so it is not started.
+`MARKITDOWN_IMAGE` names a release without scan support (`0.5.0` or `0.5.1`). It
+would ignore the scan setting, so it is not started.
 
 **`Could not convert stream to Markdown` (`UnsupportedFormatException`)**
 The file type is not one MarkItDown converts, so nothing was attempted. This is
