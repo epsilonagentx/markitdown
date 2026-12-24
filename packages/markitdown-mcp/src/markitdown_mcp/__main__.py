@@ -2,13 +2,15 @@ import contextlib
 import logging
 import os
 import sys
-import threading
 from collections.abc import AsyncIterator
-from functools import partial
+from typing import Annotated, Literal, Optional
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, ContentBlock, TextContent
+from pydantic import BaseModel, Field
 from starlette.applications import Starlette
 from markitdown import MarkItDown, FileConversionException, UnsupportedFormatException
+import anyio
 import anyio.to_thread
 import requests
 import uvicorn
@@ -26,12 +28,26 @@ logger = logging.getLogger(__name__)
 # Initialize the MCP server for MarkItDown
 mcp = MCPServer("markitdown")
 
-# Conversions that scan run in worker threads. One at a time, as without a scan.
-_scan_lock = threading.Lock()
+# Conversions block, so they run in worker threads to keep the server responsive.
+# One at a time, to limit the memory they need.
+_conversion_limiter = anyio.CapacityLimiter(1)
+
+_SCAN_PASSED = "Malware scan: no known malware found."
+
+
+class ConversionOutput(BaseModel):
+    """The structured output of convert_to_markdown."""
+
+    result: str = Field(description="The resource as markdown")
+    scan: Literal["clean", "off"] = Field(
+        description="clean: scanned, no known malware found; off: not scanned"
+    )
 
 
 @mcp.tool()
-async def convert_to_markdown(uri: str) -> str:
+async def convert_to_markdown(
+    uri: str,
+) -> Annotated[CallToolResult, ConversionOutput]:
     """Convert a resource described by an http:, https:, file: or data: URI to markdown.
 
     Supported formats: PDF, Word (.docx), Excel (.xlsx, .xls), PowerPoint (.pptx),
@@ -44,23 +60,30 @@ async def convert_to_markdown(uri: str) -> str:
     is converted, and anything the scan does not find clean is rejected with an error.
     Do not retry an input the scan rejected or try to get around the scan; tell the
     user the reason given. If the scanner was unavailable, trying again later may help.
+    After a clean scan, a separate note that is not part of the resource says so.
 
     Very large inputs may be refused. With scanning enabled, the default limit is 64 MiB.
     """
     settings = load_scan_settings()
+    markdown = await anyio.to_thread.run_sync(
+        convert_uri, uri, settings, limiter=_conversion_limiter
+    )
+    content: list[ContentBlock] = [TextContent(type="text", text=markdown)]
     if settings is None:
-        return convert_uri(MarkItDown(enable_plugins=check_plugins_enabled()), uri)
-    # A scan takes seconds, so keep it off the event loop.
-    return await anyio.to_thread.run_sync(partial(scan_and_convert_uri, uri, settings))
+        output = ConversionOutput(result=markdown, scan="off")
+    else:
+        output = ConversionOutput(result=markdown, scan="clean")
+        content.append(TextContent(type="text", text=_SCAN_PASSED))
+    return CallToolResult(content=content, structured_content=output.model_dump())
 
 
-def scan_and_convert_uri(uri: str, settings: ScanSettings) -> str:
-    with _scan_lock:
+def convert_uri(uri: str, settings: Optional[ScanSettings]) -> str:
+    """Convert the resource, after a scan unless the settings are None."""
+    converter: MarkItDown
+    if settings is None:
+        converter = MarkItDown(enable_plugins=check_plugins_enabled())
+    else:
         converter = ScanningMarkItDown(settings, enable_plugins=check_plugins_enabled())
-        return convert_uri(converter, uri)
-
-
-def convert_uri(converter: MarkItDown, uri: str) -> str:
     try:
         return converter.convert_uri(uri).markdown
 

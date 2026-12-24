@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import io
+import logging
 import socketserver
 import struct
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import zipfile
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -115,9 +117,12 @@ def uri(request, monkeypatch, tmp_path):
     return url
 
 
+def call(uri):
+    return server.mcp.call_tool("convert_to_markdown", {"uri": uri})
+
+
 def convert(uri):
-    result = asyncio.run(server.mcp.call_tool("convert_to_markdown", {"uri": uri}))
-    return result.content[0].text
+    return asyncio.run(call(uri)).content[0].text
 
 
 def rejection(uri):
@@ -130,6 +135,36 @@ def test_clean_input_is_scanned_once_and_converted(clamd, converter, uri):
     assert convert(uri) == CONTENT.decode()
     assert clamd.scanned == [CONTENT]
     assert converter.seen == [CONTENT]
+
+
+def test_clean_scan_is_reported_apart_from_the_markdown(clamd, uri):
+    result = asyncio.run(call(uri))
+    assert [block.text for block in result.content] == [
+        CONTENT.decode(),
+        "Malware scan: no known malware found.",
+    ]
+    assert result.structured_content == {"result": CONTENT.decode(), "scan": "clean"}
+
+
+def test_result_without_a_scan_says_so(clamd, uri, monkeypatch):
+    monkeypatch.delenv("MARKITDOWN_SCAN")
+    result = asyncio.run(call(uri))
+    assert [block.text for block in result.content] == [CONTENT.decode()]
+    assert result.structured_content == {"result": CONTENT.decode(), "scan": "off"}
+
+
+def test_output_schema_describes_the_scan():
+    (tool,) = asyncio.run(server.mcp.list_tools())
+    assert tool.output_schema["required"] == ["result", "scan"]
+    assert tool.output_schema["properties"]["scan"]["enum"] == ["clean", "off"]
+
+
+def test_clean_scan_is_logged_without_the_uri(clamd, uri, caplog):
+    with caplog.at_level(logging.INFO, logger=_scan.logger.name):
+        convert(uri)
+    (message,) = [r.getMessage() for r in caplog.records if r.name == _scan.logger.name]
+    assert message.startswith(f"Malware scan clean: {len(CONTENT)} bytes in ")
+    assert "private-name" not in message and "example.com" not in message
 
 
 def test_infected_input_reaches_no_parser(clamd, converter, uri, monkeypatch):
@@ -232,6 +267,63 @@ def test_nothing_is_scanned_unless_asked_for(clamd, uri, monkeypatch):
     monkeypatch.delenv("MARKITDOWN_SCAN")
     assert convert(uri) == CONTENT.decode()
     assert clamd.scanned == []
+
+
+@pytest.fixture(params=["required", "off"])
+def held_conversion(request, clamd, monkeypatch):
+    """Hold every conversion until released, with and without a scan."""
+    monkeypatch.setenv("MARKITDOWN_SCAN", request.param)
+    held = SimpleNamespace(
+        started=threading.Semaphore(0), release=threading.Event(), count=0
+    )
+    convert_stream = MarkItDown._convert
+
+    def hold(self, **kwargs):
+        held.count += 1
+        held.started.release()
+        assert held.release.wait(10), "the server was blocked by the conversion"
+        return convert_stream(self, **kwargs)
+
+    monkeypatch.setattr(MarkItDown, "_convert", hold)
+    yield held
+    held.release.set()
+
+
+async def until_started(held):
+    assert await asyncio.to_thread(held.started.acquire, timeout=30)
+
+
+def test_conversions_run_one_at_a_time_beside_the_server(held_conversion):
+    async def scenario():
+        calls = [asyncio.create_task(call("data:,hello")) for _ in range(3)]
+        await until_started(held_conversion)
+        # The event loop still runs, and the other calls wait for their turn.
+        await asyncio.sleep(0.2)
+        assert held_conversion.count == 1
+        held_conversion.release.set()
+        return await asyncio.gather(*calls)
+
+    results = asyncio.run(scenario())
+    assert [result.content[0].text for result in results] == ["hello"] * 3
+    assert held_conversion.count == 3
+
+
+def test_call_cancelled_while_waiting_never_starts(held_conversion):
+    async def scenario():
+        running = asyncio.create_task(call("data:,first"))
+        await until_started(held_conversion)
+        waiting = asyncio.create_task(call("data:,second"))
+        await asyncio.sleep(0.2)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        held_conversion.release.set()
+        assert (await running).content[0].text == "first"
+        # The next call gets its turn.
+        assert (await call("data:,third")).content[0].text == "third"
+
+    asyncio.run(scenario())
+    assert held_conversion.count == 2
 
 
 def test_unscanned_conversions_are_refused(clamd, tmp_path):

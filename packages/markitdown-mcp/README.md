@@ -149,6 +149,8 @@ The server can have every input checked by ClamAV before it is converted. This i
 
 If the scanner is unreachable, too slow or reports an error, the input is not converted. The connection is not encrypted, so keep the scanner on the same machine or on a private network. With `clamd`, its own configuration decides how macros, encrypted files and files beyond its scan limits are treated.
 
+After a clean scan, the result contains a second text block, `Malware scan: no known malware found.`, and the server logs the size of the input and the duration of the scan. The structured output has a `scan` field next to `result`: `clean`, or `off` if scanning is off.
+
 A clean result means that ClamAV found nothing it knows. It is not a guarantee, and it does not cover text that tries to manipulate an AI model (prompt injection).
 
 `docs/mcp-audio-off/compose.yaml` in the repository runs the server together with the scanner.
